@@ -1,0 +1,87 @@
+name: Verify Windows DIR help
+on:
+  push:
+    branches: [codex/verify-dir-help]
+permissions:
+  contents: read
+jobs:
+  dir-help:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Capture actual CMD help and environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Output ("WINDOWS: " + $os.Caption + " " + $os.Version + " build " + $os.BuildNumber)
+          Write-Output ("CMD_VERSION: " + (Get-Item "$env:windir\System32\cmd.exe").VersionInfo.FileVersion)
+          Write-Output ("UI_LANGUAGE: " + [Globalization.CultureInfo]::InstalledUICulture.Name)
+          Write-Output ("KOREAN_CMD_MUI: " + (Test-Path "$env:windir\System32\ko-KR\cmd.exe.mui"))
+          $p = New-Object Diagnostics.Process
+          $p.StartInfo.FileName = "$env:windir\System32\cmd.exe"
+          $p.StartInfo.Arguments = '/d /u /c "dir /?"'
+          $p.StartInfo.UseShellExecute = $false
+          $p.StartInfo.RedirectStandardOutput = $true
+          $p.StartInfo.RedirectStandardError = $true
+          $p.StartInfo.StandardOutputEncoding = [Text.Encoding]::Unicode
+          $p.StartInfo.StandardErrorEncoding = [Text.Encoding]::Unicode
+          [void]$p.Start()
+          $help = $p.StandardOutput.ReadToEnd()
+          $err = $p.StandardError.ReadToEnd()
+          $p.WaitForExit()
+          Write-Output '=== DIR_HELP_BEGIN ==='
+          Write-Output $help
+          Write-Output '=== DIR_HELP_END ==='
+          Write-Output ("CMD_EXIT_CODE: " + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { throw $err }
+          $help | Set-Content "$env:RUNNER_TEMP\dir-help-default.txt" -Encoding utf8
+          $missing = @('A','B','C','D','L','N','O','P','Q','R','S','T','W','X','4') | Where-Object { $help -notmatch ('(?m)^\s*/' + $_ + '\s') }
+          Write-Output ("MISSING_OPTIONS: " + ($missing -join ','))
+          if ($missing.Count -gt 0) { throw 'An expected DIR option was absent.' }
+          @('## Actual CMD DIR help', '', 'Operating system: ' + $os.Caption + ' ' + $os.Version, '', '~~~text', $help, '~~~') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Try Korean UI language on the disposable runner
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $mui = "$env:windir\System32\ko-KR\cmd.exe.mui"
+          Get-ChildItem "$env:windir\System32" -Directory | Where-Object Name -match '^[a-z]{2}-[a-z]{2}$' | Select-Object -ExpandProperty Name
+          $script = @'
+          $ErrorActionPreference = 'Stop'
+          $cmd = Get-Command Install-Language -ErrorAction SilentlyContinue
+          if ($null -eq $cmd) {
+            Write-Output 'INSTALL_LANGUAGE_UNAVAILABLE'
+            exit 0
+          }
+          Write-Output 'INSTALL_LANGUAGE_AVAILABLE'
+          if (-not (Test-Path "$env:windir\System32\ko-KR\cmd.exe.mui")) {
+            Install-Language -Language ko-KR -ErrorAction Stop
+          }
+          Set-WinUILanguageOverride -Language ko-KR
+          Write-Output 'KOREAN_UI_OVERRIDE_SET'
+          '@
+          $path = "$env:RUNNER_TEMP\try-korean.ps1"
+          $script | Set-Content $path -Encoding utf8
+          $p = Start-Process powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$path) -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(300000)) {
+            $p.Kill()
+            Write-Output 'KOREAN_INSTALL_TIMEOUT_300_SECONDS'
+          }
+          Write-Output ("KOREAN_CMD_MUI_AFTER: " + (Test-Path $mui))
+          $p2 = New-Object Diagnostics.Process
+          $p2.StartInfo.FileName = "$env:windir\System32\cmd.exe"
+          $p2.StartInfo.Arguments = '/d /u /c "dir /?"'
+          $p2.StartInfo.UseShellExecute = $false
+          $p2.StartInfo.RedirectStandardOutput = $true
+          $p2.StartInfo.StandardOutputEncoding = [Text.Encoding]::Unicode
+          [void]$p2.Start()
+          $help = $p2.StandardOutput.ReadToEnd()
+          $p2.WaitForExit()
+          Write-Output '=== DIR_HELP_AFTER_KOREAN_ATTEMPT_BEGIN ==='
+          Write-Output $help
+          Write-Output '=== DIR_HELP_AFTER_KOREAN_ATTEMPT_END ==='
+          $isKorean = $help -match '[가-힣]'
+          Write-Output ("ACTUAL_KOREAN_OUTPUT: " + $isKorean)
+          if (-not $isKorean) { Write-Output 'Korean output was not verified; changing the code page alone is not a UI translation.' }
+          @('## Korean attempt', '', 'Actual Korean output: ' + $isKorean, '', '~~~text', $help, '~~~') | Add-Content $env:GITHUB_STEP_SUMMARY
