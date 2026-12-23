@@ -34,13 +34,14 @@ jobs:
           Write-Output $help
           Write-Output '=== DIR_HELP_END ==='
           Write-Output ("CMD_EXIT_CODE: " + $p.ExitCode)
-          if ($p.ExitCode -ne 0) { throw $err }
+          if (-not $help.Contains('DIR [drive:') -or $err) { throw ('Unexpected help output: ' + $err) }
           $help | Set-Content "$env:RUNNER_TEMP\dir-help-default.txt" -Encoding utf8
           $missing = @('A','B','C','D','L','N','O','P','Q','R','S','T','W','X','4') | Where-Object { $help -notmatch ('(?m)^\s*/' + $_ + '\s') }
           Write-Output ("MISSING_OPTIONS: " + ($missing -join ','))
           if ($missing.Count -gt 0) { throw 'An expected DIR option was absent.' }
           @('## Actual CMD DIR help', '', 'Operating system: ' + $os.Caption + ' ' + $os.Version, '', '~~~text', $help, '~~~') | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Try Korean UI language on the disposable runner
+        if: always()
         shell: pwsh
         timeout-minutes: 8
         run: |
